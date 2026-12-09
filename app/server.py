@@ -154,6 +154,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if parts == ["health"]:
             return self._json(200, {"status": "ok"})
+        if parts == ["storage"] and self.command == "GET":
+            return self._json(200, self.store.storage_stats())
+        if parts == ["batch-patches"] and self.command == "POST":
+            return self._batch_patch(query)
         if parts == ["packages"] and self.command == "GET":
             return self._json(200, {"packages": self.store.list_packages()})
 
@@ -201,6 +205,38 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "bad_base_version", raw)
         return int(raw)
 
+    def _targets(self, query):
+        """Parse ?targets=pkg[:base][,pkg[:base]...] for batch orders."""
+        raw = query.get("targets")
+        if raw is None or not raw.strip():
+            raise ApiError(
+                400, "missing_targets",
+                "use ?targets=<pkg>[:<base_version>][,<pkg>[:<base_version>]...]"
+            )
+        targets = []
+        seen = set()
+        for item in raw.split(","):
+            item = item.strip()
+            if not item:
+                raise ApiError(400, "empty_target",
+                               "targets contains an empty element")
+            pkg, sep, base_raw = item.partition(":")
+            validate_pkg_id(pkg)
+            base = None
+            if sep:
+                if not base_raw.isdigit() or int(base_raw) < 1:
+                    raise ApiError(400, "bad_target",
+                                   f"bad base version in {item!r}")
+                base = int(base_raw)
+            if pkg in seen:
+                raise ApiError(400, "duplicate_target", pkg)
+            seen.add(pkg)
+            targets.append((pkg, base))
+        if len(targets) > self.cfg.max_batch_targets:
+            raise ApiError(400, "too_many_targets",
+                           f"limit {self.cfg.max_batch_targets} targets")
+        return targets
+
     # ---- endpoints -------------------------------------------------------
     def _create_package(self, query):
         validate_pkg_id(query.get("pkg", "")) if "pkg" in query else None
@@ -236,6 +272,25 @@ class Handler(BaseHTTPRequestHandler):
             "body_digest": digest, "received_bytes": size,
         })
 
+    def _batch_patch(self, query):
+        targets = self._targets(query)
+        ticket = self._ticket(query)
+        if not ticket:
+            raise ApiError(400, "missing_ticket",
+                           "batch orders require ?ticket=<id> or"
+                           " Idempotency-Key")
+        spool_path, digest, size = self._read_spool()
+        with open(spool_path, "rb") as f:
+            results, replayed = self.store.submit_batch(
+                targets, f, ticket, digest, self.cfg)
+        self._json(200 if replayed else 201, {
+            "ticket": ticket,
+            "replayed": replayed,
+            "body_digest": digest,
+            "received_bytes": size,
+            "results": results,
+        })
+
     def _package_info(self, pkg_id):
         validate_pkg_id(pkg_id)
         head = self.store.head_version(pkg_id)
@@ -254,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
         with self.store.pinned_version(pkg_id, version) as manifest:
             total = writer.measure(
                 manifest,
-                lambda blob_id: self.store.blob_size(pkg_id, blob_id),
+                lambda blob_id: self.store.object_size(blob_id),
             )
             self.send_response(200)
             self.send_header("Content-Type", "application/x-cpio")
@@ -270,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
             produced = 0
             for chunk in writer.stream(
                     manifest,
-                    lambda blob_id: self.store.open_blob(pkg_id, blob_id),
+                    lambda blob_id: self.store.open_object(blob_id),
                     self.cfg.io_chunk):
                 self.wfile.write(chunk)
                 produced += len(chunk)

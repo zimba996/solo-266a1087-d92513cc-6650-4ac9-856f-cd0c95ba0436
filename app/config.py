@@ -30,11 +30,13 @@ class Config:
         self.max_entries = _env_int("MAX_ENTRIES", 1_000_000)
         self.max_name_bytes = _env_int("MAX_NAME_BYTES", 4096)
         self.max_target_bytes = _env_int("MAX_TARGET_BYTES", 4096)
+        self.max_batch_targets = _env_int("MAX_BATCH_TARGETS", 128)
         self.io_chunk = _env_int("IO_CHUNK", 64 * 1024)
 
     def ensure_dirs(self):
         os.makedirs(self.data_dir, exist_ok=True)
         os.makedirs(os.path.join(self.data_dir, "packages"), exist_ok=True)
+        os.makedirs(os.path.join(self.data_dir, "objects"), exist_ok=True)
         os.makedirs(os.path.join(self.data_dir, "spool"), exist_ok=True)
         os.makedirs(os.path.join(self.data_dir, "tmp"), exist_ok=True)
         return self

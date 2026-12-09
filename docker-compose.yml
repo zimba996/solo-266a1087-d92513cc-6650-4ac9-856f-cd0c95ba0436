@@ -11,6 +11,7 @@ services:
       PORT: "8080"
       MAX_UPLOAD_BYTES: "1073741824"
       MAX_DECOMPRESSED_SEGMENT: "268435456"
+      MAX_BATCH_TARGETS: "128"
     volumes:
       - newc-data:/data
     healthcheck:
